@@ -128,11 +128,11 @@ call_one_alt <- function(d, alt_base, alt_counts, mode, model,
       QUAL = ".",
       FILTER = "PASS",
       INFO = sprintf(
-        "DP=%d;AD=%d;AF=%.8g;PVAL_RAW=%.8g;PVAL_ADJ=%.8g;SIG_LEVEL=%.8g",
+        "DP=%d;AD=%d;AF=%.8g;ERR_RATE_PRED=%.8g;PVAL_RAW=%.8g;PVAL_ADJ=%.8g;SIG_LEVEL=%.8g",
         as.integer(round(dd$coverage[keep])),
         as.integer(round(ac[keep])),
         ac[keep] / dd$coverage[keep],
-        p_raw[keep], p_adj[keep], alpha
+        eps[keep], p_raw[keep], p_adj[keep], alpha
       )
     )
   } else {
@@ -154,10 +154,10 @@ call_one_alt <- function(d, alt_base, alt_counts, mode, model,
       QUAL = ".",
       FILTER = "PASS",
       INFO = sprintf(
-        "DP=%d;AD=%d;AF=%.8g;PRIOR=%.8g;POSTERIOR=%.8g;POSTERIOR_CUTOFF=%.8g",
+        "DP=%d;AD=%d;AF=%.8g;ERR_RATE_PRED=%.8g;PRIOR=%.8g;POSTERIOR=%.8g;POSTERIOR_CUTOFF=%.8g",
         as.integer(round(dd$coverage[keep])),
         as.integer(round(ac[keep])),
-        vaf[keep], prior, posterior[keep], posterior_cutoff
+        vaf[keep], eps[keep], prior, posterior[keep], posterior_cutoff
       )
     )
   }
@@ -234,7 +234,8 @@ header <- c(
   '##FILTER=<ID=PASS,Description="All filters passed">',
   '##INFO=<ID=DP,Number=1,Type=Integer,Description="Total read depth">',
   '##INFO=<ID=AD,Number=1,Type=Integer,Description="Alternate allele read count">',
-  '##INFO=<ID=AF,Number=1,Type=Float,Description="Observed alternate allele fraction">'
+  '##INFO=<ID=AF,Number=1,Type=Float,Description="Observed alternate allele fraction">',
+  '##INFO=<ID=ERR_RATE_PRED,Number=1,Type=Float,Description="Predicted error rate from the fitted error model">'
 )
 if (calling_mode == "binomial_test") {
   header <- c(

@@ -62,3 +62,4 @@ nav:
     - Using an already fitted error model: advanced_usage/epsilon_call.md
     - Calling variants from circulating tumor DNA (ctDNA): advanced_usage/cfDNA.md
     - Epsilon and Slurm: advanced_usage/slurm.md
+    - Converting samtools/bcftools bed file to epsilon-compatible bed file: advanced_usage/bed_to_bed.md

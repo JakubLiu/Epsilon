@@ -1,0 +1,6 @@
+vcf: # input vcf (raw epsilon output vcf)
+bam: 
+reference_genome: 
+prior: 0.05
+output_filtration_file: "output.tsv"
+output_filtered_vcf: "output.annotated.vcf.gz"

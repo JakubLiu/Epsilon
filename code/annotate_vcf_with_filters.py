@@ -19,6 +19,9 @@ def load_filtration_results(tsv_file):
 
     results = {}
 
+    duplicate_count = 0
+    conflicting_count = 0
+
     required_columns = {
         "chrom",
         "stop",
@@ -52,14 +55,55 @@ def load_filtration_results(tsv_file):
                 row["alt"]
             )
 
-            if key in results:
-                raise ValueError(
-                    f"Duplicate variant in TSV: {key}"
-                )
+            # Normalize annotation values.
+            annotations = {}
 
-            results[key] = row
+            for column in FILTERS.values():
 
-    print(f"Loaded {len(results):,} filtration records.")
+                value = row[column].strip().upper()
+
+                if value not in {"PASS", "FAIL"}:
+                    raise ValueError(
+                        f"Unexpected value '{value}' "
+                        f"for {column} at {key}"
+                    )
+
+                annotations[column] = value
+
+            # First occurrence of the variant.
+            if key not in results:
+
+                results[key] = annotations
+
+            else:
+
+                duplicate_count += 1
+
+                existing = results[key]
+
+                # Resolve each annotation independently.
+                for column in FILTERS.values():
+
+                    old_value = existing[column]
+                    new_value = annotations[column]
+
+                    if old_value != new_value:
+
+                        conflicting_count += 1
+
+                    # Conservative resolution:
+                    # FAIL takes precedence over PASS.
+                    if old_value == "FAIL" or new_value == "FAIL":
+
+                        existing[column] = "FAIL"
+
+                    else:
+
+                        existing[column] = "PASS"
+
+    print(f"Loaded {len(results):,} unique filtration records.")
+    print(f"Duplicate records: {duplicate_count:,}")
+    print(f"Conflicting annotation values: {conflicting_count:,}")
 
     return results
 
@@ -104,7 +148,12 @@ def annotate_vcf(vcf_in, tsv_in, vcf_out):
     unmatched = 0
 
     # Process VCF.
-    for record in tqdm(vcf, total=total, desc="Annotating VCF", unit="variants"):
+    for record in tqdm(
+        vcf,
+        total=total,
+        desc="Annotating VCF",
+        unit="variants"
+    ):
 
         # Translate record to the updated output header.
         record.translate(output.header)
@@ -140,16 +189,10 @@ def annotate_vcf(vcf_in, tsv_in, vcf_out):
 
                     matched += 1
 
-                    # Retrieve individual filter results.
+                    # Retrieve resolved filter results.
                     for info_id, column in FILTERS.items():
 
-                        value = row[column].strip().upper()
-
-                        if value not in {"PASS", "FAIL"}:
-                            raise ValueError(
-                                f"Unexpected value '{value}' "
-                                f"for {column} at {key}"
-                            )
+                        value = row[column]
 
                         annotations[info_id].append(value)
 

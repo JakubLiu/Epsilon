@@ -1,0 +1,68 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --input_vcf)
+            input_vcf="$2"
+            shift 2
+            ;;
+        --cadd_db)
+            cadd_db="$2"
+            shift 2
+            ;;
+        --output_annotated_vcf)
+            output_annotated_vcf="$2"
+            shift 2
+            ;;
+        *)
+            echo "Unknown argument: $1"
+            exit 1
+            ;;
+    esac
+done
+
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+samplename=$(basename "$input_vcf")
+
+echo "[$(date)] Generating BED regions..."
+
+# Generate BED file
+bcftools query -f '%CHROM\t%POS0\t%POS\n' "$input_vcf" \
+    > "$tmpdir/${samplename}.bed"
+
+echo "[$(date)] Extracting and sorting CADD annotations..."
+
+# Extract CADD records, remove headers, sort and compress
+tabix -R "$tmpdir/${samplename}.bed" "$cadd_db" |
+    grep -v '^#' |
+    sort -k1,1V -k2,2n |
+    bgzip -c > "$tmpdir/cadd.sorted.tsv.gz"
+
+echo "[$(date)] Indexing CADD annotations..."
+
+tabix -s 1 -b 2 -e 2 "$tmpdir/cadd.sorted.tsv.gz"
+
+echo "[$(date)] Annotating VCF..."
+
+bcftools annotate \
+    -a "$tmpdir/cadd.sorted.tsv.gz" \
+    -c CHROM,POS,REF,ALT,INFO/CADD_RAW,INFO/CADD_PHRED \
+    -h <(
+        echo '##INFO=<ID=CADD_RAW,Number=1,Type=Float,Description="CADD v1.3 raw score">'
+        echo '##INFO=<ID=CADD_PHRED,Number=1,Type=Float,Description="CADD v1.3 PHRED score">'
+    ) \
+    -Oz \
+    -o "$output_annotated_vcf" \
+    "$input_vcf"
+
+echo "[$(date)] Indexing annotated VCF..."
+
+bcftools index -t "$output_annotated_vcf"
+
+echo "[$(date)] Finished!"
+echo "Output: $output_annotated_vcf"

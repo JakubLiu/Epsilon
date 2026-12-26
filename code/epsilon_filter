@@ -1,0 +1,47 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+CONFIG=""
+JOBS="1"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --config)
+            CONFIG="$2"
+            shift 2
+            ;;
+        --jobs)
+            JOBS="$2"
+            shift 2
+            ;;
+        -h|--help)
+            echo "Usage: $0 --config CONFIG_FILE --jobs N"
+            exit 0
+            ;;
+        *)
+            echo "Error: Unknown argument: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ -z "$CONFIG" ]]; then
+    echo "Error: --config is required." >&2
+    exit 1
+fi
+
+if [[ ! -f "$CONFIG" ]]; then
+    echo "Error: Configuration file not found: $CONFIG" >&2
+    exit 1
+fi
+
+if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: --jobs must be a positive integer." >&2
+    exit 1
+fi
+
+snakemake \
+    --snakefile Epsilon_filter.smk \
+    --configfile "$CONFIG" \
+    --cores "$JOBS"

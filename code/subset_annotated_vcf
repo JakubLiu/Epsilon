@@ -2,7 +2,7 @@
 
 #_________________________________ usage _________________________________________________________
 
-#./subset_annotated_vcf.sh --input an --output --expression
+#./subset_annotated_vcf.sh --input --output --expression
 #
 # for example:
 #

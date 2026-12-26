@@ -63,3 +63,10 @@ nav:
     - Calling variants from circulating tumor DNA (ctDNA): advanced_usage/cfDNA.md
     - Epsilon and Slurm: advanced_usage/slurm.md
     - Converting samtools/bcftools bed file to epsilon-compatible bed file: advanced_usage/bed_to_bed.md
+
+  - Filtering variant calls:
+    - Annotating the VCF file with filtration results: filtering/annotate_with_filters.md
+    - Subsetting the annotated VCF: filtering/subset_vcf.md
+  
+  - Annotation:
+    - Annotating with CADD scores: annotation/cadd.md

@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# --------------------------------------------------
+# Usage
+# --------------------------------------------------
+
+usage() {
+    echo "Usage: $0 --input_vcf FILE --gnomad FILE --output_vcf FILE"
+    exit 1
+}
+
+INPUT_VCF=""
+GNOMAD=""
+OUTPUT_VCF=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --input_vcf)
+            INPUT_VCF="$2"
+            shift 2
+            ;;
+        --gnomad)
+            GNOMAD="$2"
+            shift 2
+            ;;
+        --output_vcf)
+            OUTPUT_VCF="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            ;;
+        *)
+            echo "Unknown argument: $1"
+            usage
+            ;;
+    esac
+done
+
+# --------------------------------------------------
+# Validate arguments
+# --------------------------------------------------
+
+if [[ -z "$INPUT_VCF" || -z "$GNOMAD" || -z "$OUTPUT_VCF" ]]; then
+    usage
+fi
+
+for file in "$INPUT_VCF" "$GNOMAD"; do
+    if [[ ! -f "$file" ]]; then
+        echo "ERROR: File not found: $file"
+        exit 1
+    fi
+done
+
+for cmd in bcftools tabix bgzip; do
+    if ! command -v "$cmd" &>/dev/null; then
+        echo "ERROR: $cmd is not installed."
+        exit 1
+    fi
+done
+
+# --------------------------------------------------
+# Temporary directory
+# --------------------------------------------------
+
+TMPDIR=$(mktemp -d)
+trap 'rm -rf "$TMPDIR"' EXIT
+
+BED="$TMPDIR/variants.bed"
+GNOMAD_SUBSET="$TMPDIR/gnomad.subset.vcf"
+GNOMAD_HEADER="$TMPDIR/gnomad.header"
+GNOMAD_WITH_HEADER="$TMPDIR/gnomad.subset.head.vcf"
+GNOMAD_COMPRESSED="$TMPDIR/gnomad.subset.head.vcf.gz"
+GNOMAD_SORTED="$TMPDIR/gnomad.subset.sorted.vcf.gz"
+
+echo "Extracting variants from input VCF..."
+
+# --------------------------------------------------
+# 1. Create BED file
+# --------------------------------------------------
+
+bcftools query \
+    -f '%CHROM\t%POS0\t%POS\n' \
+    "$INPUT_VCF" > "$BED"
+
+# --------------------------------------------------
+# 2. Extract matching gnomAD records
+# --------------------------------------------------
+
+echo "Extracting matching gnomAD variants..."
+
+tabix -R "$BED" "$GNOMAD" > "$GNOMAD_SUBSET"
+
+# --------------------------------------------------
+# 3. Restore gnomAD header
+# --------------------------------------------------
+
+echo "Restoring gnomAD header..."
+
+bcftools view -h "$GNOMAD" > "$GNOMAD_HEADER"
+
+cat "$GNOMAD_HEADER" "$GNOMAD_SUBSET" > "$GNOMAD_WITH_HEADER"
+
+# --------------------------------------------------
+# 4. Compress subset
+# --------------------------------------------------
+
+bgzip -c "$GNOMAD_WITH_HEADER" > "$GNOMAD_COMPRESSED"
+
+# --------------------------------------------------
+# 5. Sort subset
+# --------------------------------------------------
+
+echo "Sorting gnomAD subset..."
+
+bcftools sort \
+    "$GNOMAD_COMPRESSED" \
+    -Oz \
+    -o "$GNOMAD_SORTED"
+
+# --------------------------------------------------
+# 6. Index sorted subset
+# --------------------------------------------------
+
+tabix -p vcf "$GNOMAD_SORTED"
+
+# --------------------------------------------------
+# 7. Annotate original VCF
+# --------------------------------------------------
+
+echo "Annotating original VCF with gnomAD population frequencies..."
+
+bcftools annotate \
+    -a "$GNOMAD_SORTED" \
+    -c CHROM,POS,REF,ALT,INFO/AF,INFO/AF_AFR,INFO/AF_AMR,INFO/AF_ASJ,INFO/AF_EAS,INFO/AF_FIN,INFO/AF_NFE,INFO/AF_OTH,INFO/AF_SAS,INFO/AC_AFR,INFO/AC_AMR,INFO/AC_ASJ,INFO/AC_EAS,INFO/AC_FIN,INFO/AC_NFE,INFO/AC_OTH,INFO/AC_SAS,INFO/AN_AFR,INFO/AN_AMR,INFO/AN_ASJ,INFO/AN_EAS,INFO/AN_FIN,INFO/AN_NFE,INFO/AN_OTH,INFO/AN_SAS \
+    -Oz \
+    -o "$OUTPUT_VCF" \
+    "$INPUT_VCF"
+
+# --------------------------------------------------
+# 8. Index output VCF
+# --------------------------------------------------
+
+tabix -p vcf "$OUTPUT_VCF"
+
+echo "--------------------------------------------"
+echo "gnomAD annotation completed successfully!"
+echo "Output: $OUTPUT_VCF"
+echo "--------------------------------------------"

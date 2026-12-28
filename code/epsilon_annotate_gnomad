@@ -1,3 +1,4 @@
+
 #!/usr/bin/env bash
 
 set -euo pipefail
@@ -18,14 +19,17 @@ OUTPUT_VCF=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --input_vcf)
+            [[ $# -ge 2 ]] || usage
             INPUT_VCF="$2"
             shift 2
             ;;
         --gnomad)
+            [[ $# -ge 2 ]] || usage
             GNOMAD="$2"
             shift 2
             ;;
         --output_vcf)
+            [[ $# -ge 2 ]] || usage
             OUTPUT_VCF="$2"
             shift 2
             ;;
@@ -33,7 +37,7 @@ while [[ $# -gt 0 ]]; do
             usage
             ;;
         *)
-            echo "Unknown argument: $1"
+            echo "ERROR: Unknown argument: $1"
             usage
             ;;
     esac
@@ -74,6 +78,7 @@ GNOMAD_HEADER="$TMPDIR/gnomad.header"
 GNOMAD_WITH_HEADER="$TMPDIR/gnomad.subset.head.vcf"
 GNOMAD_COMPRESSED="$TMPDIR/gnomad.subset.head.vcf.gz"
 GNOMAD_SORTED="$TMPDIR/gnomad.subset.sorted.vcf.gz"
+ANNOTATED_VCF="$TMPDIR/annotated.vcf.gz"
 
 echo "Extracting variants from input VCF..."
 
@@ -136,12 +141,26 @@ bcftools annotate \
     -a "$GNOMAD_SORTED" \
     -c CHROM,POS,REF,ALT,INFO/AF,INFO/AF_AFR,INFO/AF_AMR,INFO/AF_ASJ,INFO/AF_EAS,INFO/AF_FIN,INFO/AF_NFE,INFO/AF_OTH,INFO/AF_SAS,INFO/AC_AFR,INFO/AC_AMR,INFO/AC_ASJ,INFO/AC_EAS,INFO/AC_FIN,INFO/AC_NFE,INFO/AC_OTH,INFO/AC_SAS,INFO/AN_AFR,INFO/AN_AMR,INFO/AN_ASJ,INFO/AN_EAS,INFO/AN_FIN,INFO/AN_NFE,INFO/AN_OTH,INFO/AN_SAS \
     -Oz \
-    -o "$OUTPUT_VCF" \
+    -o "$ANNOTATED_VCF" \
     "$INPUT_VCF"
 
 # --------------------------------------------------
-# 8. Index output VCF
+# 8. Normalize and split multiallelic variants
 # --------------------------------------------------
+
+echo "Normalizing VCF and splitting multiallelic variants..."
+
+bcftools norm \
+    -m -any \
+    "$ANNOTATED_VCF" \
+    -Oz \
+    -o "$OUTPUT_VCF"
+
+# --------------------------------------------------
+# 9. Index final output
+# --------------------------------------------------
+
+echo "Indexing final VCF..."
 
 tabix -p vcf "$OUTPUT_VCF"
 

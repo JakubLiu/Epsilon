@@ -70,3 +70,4 @@ nav:
   
   - Annotation:
     - Annotating with CADD scores: annotation/cadd.md
+    - Annotating with gnomAD population allele frequencies: annotation/gnomad.md

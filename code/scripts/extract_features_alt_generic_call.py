@@ -1,5 +1,5 @@
-#!/usr/bin/python
 
+#!/usr/bin/python
 
 import pysam
 import pandas as pd
@@ -8,18 +8,67 @@ from mpi4py import MPI
 import os
 
 
+# --------------------------------------------------
+# OUTPUT COLUMNS
+# --------------------------------------------------
+
+OUTPUT_COLUMNS = [
+    "chrom",
+    "pos",
+    "ref",
+    "sampleID",
+    "general_alt_counts",
+    "ref_counts",
+    "alt_A",
+    "alt_C",
+    "alt_G",
+    "alt_T",
+    "coverage",
+    "mismatches",
+    "median_mapQ",
+    "median_baseQ",
+    "GGC_upstream",
+    "CGG_downstream",
+    "GGT_upstream",
+    "TGG_downstream",
+    "GC_content",
+    "ref_R1",
+    "ref_R2",
+    "alt_R1",
+    "alt_R2"
+]
+
+
+# --------------------------------------------------
+# HELPER FUNCTIONS
+# --------------------------------------------------
 
 def gc_fraction(seq):
+
+    if not seq:
+        return np.nan
+
     seq = seq.upper()
     gc = seq.count("G") + seq.count("C")
+
     return gc / len(seq)
 
 
 def split_chunks(lst, n):
+
     return np.array_split(lst, n)
 
 
-def merge_rank_outputs(outdir, output_prefix, n_ranks, delete_temp=True):
+# --------------------------------------------------
+# MERGE MPI OUTPUTS
+# --------------------------------------------------
+
+def merge_rank_outputs(
+    outdir,
+    output_prefix,
+    n_ranks,
+    delete_temp=True
+):
 
     dfs = []
 
@@ -30,41 +79,99 @@ def merge_rank_outputs(outdir, output_prefix, n_ranks, delete_temp=True):
             f"{output_prefix}.rank{r}.txt"
         )
 
-        if os.path.exists(infile):
-            print(f"Reading {infile}", flush=True)
-            dfs.append(pd.read_csv(infile))
-        else:
-            print(f"Warning: {infile} does not exist.", flush=True)
+        if not os.path.exists(infile):
 
-    if len(dfs) == 0:
-        print("No output files found to merge.", flush=True)
-        return
+            print(
+                f"WARNING: {infile} does not exist.",
+                flush=True
+            )
 
-    merged_df = pd.concat(dfs, ignore_index=True)
+            continue
 
+        print(f"Reading {infile}", flush=True)
 
-    if merged_df.empty:
-        print(
-            "WARNING: The merged output contains 0 rows. "
-            "No features were extracted from any rank.",
-            flush=True
+        # Skip genuinely zero-byte files
+        if os.path.getsize(infile) == 0:
+
+            print(
+                f"WARNING: Empty file, skipping: {infile}",
+                flush=True
+            )
+
+            continue
+
+        try:
+
+            df = pd.read_csv(infile)
+
+            # Check that the expected columns exist
+            if list(df.columns) != OUTPUT_COLUMNS:
+
+                raise ValueError(
+                    f"Unexpected columns in {infile}: "
+                    f"{list(df.columns)}"
+                )
+
+            if df.empty:
+
+                print(
+                    f"Rank {r} contains no records.",
+                    flush=True
+                )
+
+                continue
+
+            dfs.append(df)
+
+        except pd.errors.EmptyDataError:
+
+            print(
+                f"WARNING: Empty CSV file: {infile}",
+                flush=True
+            )
+
+    # Merge all non-empty rank outputs
+    if len(dfs) > 0:
+
+        merged_df = pd.concat(
+            dfs,
+            ignore_index=True
         )
+
     else:
+
         print(
-            f"Successfully merged {len(merged_df)} rows.",
+            "WARNING: No features extracted from any rank.",
             flush=True
         )
+
+        merged_df = pd.DataFrame(
+            columns=OUTPUT_COLUMNS
+        )
+
+    print(
+        f"Total merged rows: {len(merged_df)}",
+        flush=True
+    )
 
     merged_file = os.path.join(
         outdir,
         f"{output_prefix}.txt"
     )
 
-    merged_df.to_csv(merged_file, index=False)
+    merged_df.to_csv(
+        merged_file,
+        index=False
+    )
 
-    print(f"Merged output written to {merged_file}", flush=True)
+    print(
+        f"Merged output written to {merged_file}",
+        flush=True
+    )
 
+    # Delete temporary files only after successful merge
     if delete_temp:
+
         for r in range(n_ranks):
 
             infile = os.path.join(
@@ -75,262 +182,433 @@ def merge_rank_outputs(outdir, output_prefix, n_ranks, delete_temp=True):
             if os.path.exists(infile):
                 os.remove(infile)
 
-        print("Temporary rank files deleted.", flush=True)
+        print(
+            "Temporary rank files deleted.",
+            flush=True
+        )
 
 
+# --------------------------------------------------
+# MAIN FEATURE EXTRACTION
+# --------------------------------------------------
 
-def extract_features_alt_generic(bamlist, reference_genome, loci_list, output_file_prefix="output", outdir="tumor_data", window_size=100):
+def extract_features_alt_generic(
+    bamlist,
+    reference_genome,
+    loci_list,
+    output_file_prefix="output",
+    outdir="tumor_data",
+    window_size=100
+):
 
-        comm = MPI.COMM_WORLD
-        rank = comm.Get_rank()
-        size = comm.Get_size()
+    comm = MPI.COMM_WORLD
 
+    rank = comm.Get_rank()
+    size = comm.Get_size()
 
-        if rank == 0:
+    # --------------------------------------------------
+    # READ INPUTS ON RANK 0
+    # --------------------------------------------------
 
-            loci_df = pd.read_csv(loci_list)  # read the file with all the loci (doesnt have to be actionable)
+    if rank == 0:
 
-            # REQUIRED COLUMNS:
-            # chrom,pos,ref
-            loci = loci_df[["chrom", "pos", "ref"]].values.tolist()   # turn that into a list
+        loci_df = pd.read_csv(loci_list)
 
-            with open(bamlist) as f:
-                bamlist = [x.strip() for x in f]
+        required_columns = ["chrom", "pos", "ref"]
 
-            chunks = split_chunks(loci, size)  # use your function to split it into chunks, one chunk per worker
+        if not all(
+            col in loci_df.columns
+            for col in required_columns
+        ):
 
-        else:
-            bamlist = None
-            chunks = None
+            raise ValueError(
+                f"Loci file must contain columns: {required_columns}"
+            )
 
-        bamlist = comm.bcast(bamlist, root=0)  # broadcast the bamlist to all workers, because the iteration over the bams will be done sequentailly
-        local_loci = comm.scatter(chunks, root=0)   # the iterations over the loci will be done in parallel, one chunk per worker
+        loci = loci_df[
+            required_columns
+        ].values.tolist()
 
+        with open(bamlist) as f:
 
+            bamlist = [
+                x.strip()
+                for x in f
+                if x.strip()
+            ]
 
-        # list of filehandles to open (each worker sees all), this is kinda already opening of the files
-        bam_handles = [
-            pysam.AlignmentFile(bam, "rb")
-            for bam in bamlist
-        ]
+        chunks = split_chunks(
+            loci,
+            size
+        )
 
-        fasta = pysam.FastaFile(reference_genome)
+        print(
+            f"Total loci: {len(loci)}",
+            flush=True
+        )
 
+        print(
+            f"MPI ranks: {size}",
+            flush=True
+        )
 
-        results = []
+    else:
 
-        # this loop is done in parallel
-        for idx, (chrom, pos, ref) in enumerate(local_loci):
+        bamlist = None
+        chunks = None
 
-            chrom = str(chrom)
-            pos = int(pos)
-            ref = ref.upper()
+    # --------------------------------------------------
+    # DISTRIBUTE INPUTS
+    # --------------------------------------------------
 
-            print(f"[rank {rank}] processing {chrom}:{pos}", flush=True)
+    bamlist = comm.bcast(
+        bamlist,
+        root=0
+    )
 
-            
+    local_loci = comm.scatter(
+        chunks,
+        root=0
+    )
 
-            # get the start, end indices for the current worker
-            start = max(0, pos - window_size // 2)
-            end = pos + window_size // 2
+    print(
+        f"[rank {rank}] received {len(local_loci)} loci",
+        flush=True
+    )
 
-            context = fasta.fetch(chrom, start, end).upper()
+    # --------------------------------------------------
+    # OPEN BAM AND FASTA FILES
+    # --------------------------------------------------
 
-            center = len(context) // 2
+    bam_handles = [
+        pysam.AlignmentFile(bam, "rb")
+        for bam in bamlist
+    ]
 
-            GGC_upstream = int("GGC" in context[:center])
-            CGG_downstream = int("CGG" in context[center:])
-            GGT_upstream = int("GGT" in context[:center])
-            TGG_downstream = int("TGG" in context[center:])
+    fasta = pysam.FastaFile(
+        reference_genome
+    )
 
-            GC_content = gc_fraction(context)
+    results = []
 
-            
+    # --------------------------------------------------
+    # PROCESS LOCAL LOCI
+    # --------------------------------------------------
 
-            # this is done serially (all worker sees all bams)
-            for bam_path, bam in zip(bamlist, bam_handles):
+    for idx, (chrom, pos, ref) in enumerate(local_loci):
 
-                sample_id = os.path.basename(bam_path)
+        chrom = str(chrom)
+        pos = int(pos)
+        ref = str(ref).upper()
 
-                # set the variables for the current bam
-                ref_count = 0
-                alt_count_generic = 0
-                alt_A = 0
-                alt_C = 0
-                alt_G = 0
-                alt_T = 0
+        print(
+            f"[rank {rank}] processing {chrom}:{pos}",
+            flush=True
+        )
 
-                mapqs = []   # this is a list of all mapqs of all reads that have mapped to the current pos in the current bam
-                baseqs = []   # this is a list of all baseqs at positions of reads that have mapped to the current pos in the current bam
+        # Context window
+        start = max(
+            0,
+            pos - window_size // 2
+        )
 
-                mismatch_values = [] # a list for the current position for the current bam
+        end = pos + window_size // 2
 
-                ref_R1 = 0
-                ref_R2 = 0
-                alt_R1 = 0
-                alt_R2 = 0
+        context = fasta.fetch(
+            chrom,
+            start,
+            end
+        ).upper()
 
+        center = len(context) // 2
 
-                for read in bam.fetch(chrom, pos - 1, pos):
+        GGC_upstream = int(
+            "GGC" in context[:center]
+        )
 
+        CGG_downstream = int(
+            "CGG" in context[center:]
+        )
 
-                    if read.is_unmapped:
-                        continue
+        GGT_upstream = int(
+            "GGT" in context[:center]
+        )
 
-                    if read.is_duplicate:
-                        continue
+        TGG_downstream = int(
+            "TGG" in context[center:]
+        )
 
-                    if read.mapping_quality == 0:
-                        continue
+        GC_content = gc_fraction(context)
 
-                    aligned_pairs = read.get_aligned_pairs(matches_only=False)
+        # --------------------------------------------------
+        # PROCESS EACH BAM
+        # --------------------------------------------------
 
-                    query_pos = None
+        for bam_path, bam in zip(
+            bamlist,
+            bam_handles
+        ):
 
-                    for qpos, rpos in aligned_pairs:
+            sample_id = os.path.basename(
+                bam_path
+            )
 
-                        if rpos == pos - 1:
-                            query_pos = qpos
-                            break
+            ref_count = 0
+            alt_count_generic = 0
 
-                    if query_pos is None:
-                        continue
+            alt_A = 0
+            alt_C = 0
+            alt_G = 0
+            alt_T = 0
 
-                    if query_pos >= len(read.query_sequence):
-                        continue
+            mapqs = []
+            baseqs = []
+            mismatch_values = []
 
-                    base = read.query_sequence[query_pos].upper()
+            ref_R1 = 0
+            ref_R2 = 0
+            alt_R1 = 0
+            alt_R2 = 0
 
-                    if base == "N":
-                        continue
+            # Fetch reads overlapping the position
+            for read in bam.fetch(
+                chrom,
+                pos - 1,
+                pos
+            ):
 
-                    if query_pos is None:
-                        continue
-                    
-                    if read.query_qualities is None:
-                        continue
-                    
-                    baseq = read.query_qualities[query_pos]
-                    mapq = read.mapping_quality
+                if read.is_unmapped:
+                    continue
 
-                    mapqs.append(mapq)
-                    baseqs.append(baseq)
+                if read.is_duplicate:
+                    continue
 
-                    try:
-                        nm = read.get_tag("NM")
-                    except KeyError:
-                        nm = 0
+                if read.mapping_quality == 0:
+                    continue
 
-                    mismatch_values.append(nm)
+                aligned_pairs = read.get_aligned_pairs(
+                    matches_only=False
+                )
 
-                    strand = "-" if read.is_reverse else "+"
+                query_pos = None
 
-                    
+                for qpos, rpos in aligned_pairs:
 
-                    if base == ref:
+                    if rpos == pos - 1:
 
-                        ref_count += 1
+                        query_pos = qpos
+                        break
 
-                        if strand == "+":
-                            ref_R1 += 1
-                        else:
-                            ref_R2 += 1
+                if query_pos is None:
+                    continue
+
+                if query_pos >= len(read.query_sequence):
+                    continue
+
+                base = read.query_sequence[
+                    query_pos
+                ].upper()
+
+                if base == "N":
+                    continue
+
+                if read.query_qualities is None:
+                    continue
+
+                baseq = read.query_qualities[
+                    query_pos
+                ]
+
+                mapq = read.mapping_quality
+
+                mapqs.append(mapq)
+                baseqs.append(baseq)
+
+                try:
+
+                    nm = read.get_tag("NM")
+
+                except KeyError:
+
+                    nm = 0
+
+                mismatch_values.append(nm)
+
+                strand = (
+                    "-" if read.is_reverse else "+"
+                )
+
+                if base == ref:
+
+                    ref_count += 1
+
+                    if strand == "+":
+
+                        ref_R1 += 1
 
                     else:
 
-                        alt_count_generic += 1
+                        ref_R2 += 1
 
-                        if base == "A":
-                            alt_A += 1
-                        elif base == "C":
-                            alt_C += 1
-                        elif base == "G":
-                            alt_G += 1
-                        elif base == "T":
-                            alt_T += 1
+                else:
 
-            
+                    alt_count_generic += 1
 
-                coverage = ref_count + alt_count_generic
+                    if base == "A":
 
-                if coverage == 0:
-                    continue
+                        alt_A += 1
 
-                # for the given position for the given bam compute the medians/means of the lists
-                median_mapQ = np.median(mapqs) if mapqs else np.nan
-                median_baseQ = np.median(baseqs) if baseqs else np.nan
+                    elif base == "C":
 
-                mismatches = np.mean(
-                    np.array(mismatch_values) > 0
-                )
+                        alt_C += 1
 
-            
+                    elif base == "G":
 
-                row = {
-                    "chrom": chrom,
-                    "pos": pos,
-                    "ref": ref,
-                    "sampleID": sample_id,
-                    "general_alt_counts" : alt_count_generic,
-                    "ref_counts": ref_count,
-                    "alt_A": alt_A,
-                    "alt_C": alt_C,
-                    "alt_G": alt_G,
-                    "alt_T": alt_T,
+                        alt_G += 1
 
-                    "coverage": coverage,
+                    elif base == "T":
 
-                    "mismatches": mismatches,
+                        alt_T += 1
 
-                    "median_mapQ": median_mapQ,
-                    "median_baseQ": median_baseQ,
+                    if strand == "+":
 
-                    "GGC_upstream": GGC_upstream,
-                    "CGG_downstream": CGG_downstream,
-                    "GGT_upstream": GGT_upstream,
-                    "TGG_downstream": TGG_downstream,
+                        alt_R1 += 1
 
-                    "GC_content": GC_content,
+                    else:
 
-                    "ref_R1": ref_R1,
-                    "ref_R2": ref_R2,
-                    "alt_R1": alt_R1,
-                    "alt_R2": alt_R2
-                }
+                        alt_R2 += 1
 
-                results.append(row)
+            # --------------------------------------------------
+            # SUMMARIZE COVERAGE
+            # --------------------------------------------------
 
-
-        os.makedirs(outdir, exist_ok=True)
-
-        local_df = pd.DataFrame(results)
-
-        outfile = os.path.join(
-            outdir,
-            f"{output_file_prefix}.rank{rank}.txt"
-        )
-
-        local_df.to_csv(outfile, index = False)
-
-        print(f"[rank {rank}] wrote {outfile}", flush=True)
-
-
-        for bam in bam_handles:
-            bam.close()
-
-        fasta.close()
-
-        comm.Barrier()
-
-        if rank == 0:
-            merge_rank_outputs(
-                outdir=outdir,
-                output_prefix=output_file_prefix,
-                n_ranks=size,
-                delete_temp=True
+            coverage = (
+                ref_count +
+                alt_count_generic
             )
 
-            print("All ranks completed.", flush=True)
-            print('\n', flush = True)
-            print('\n', flush = True)
+            if coverage == 0:
+                continue
 
+            median_mapQ = (
+                np.median(mapqs)
+                if mapqs else np.nan
+            )
+
+            median_baseQ = (
+                np.median(baseqs)
+                if baseqs else np.nan
+            )
+
+            mismatches = np.mean(
+                np.array(mismatch_values) > 0
+            ) if mismatch_values else np.nan
+
+            # --------------------------------------------------
+            # STORE RESULT
+            # --------------------------------------------------
+
+            row = {
+
+                "chrom": chrom,
+                "pos": pos,
+                "ref": ref,
+
+                "sampleID": sample_id,
+
+                "general_alt_counts": alt_count_generic,
+                "ref_counts": ref_count,
+
+                "alt_A": alt_A,
+                "alt_C": alt_C,
+                "alt_G": alt_G,
+                "alt_T": alt_T,
+
+                "coverage": coverage,
+
+                "mismatches": mismatches,
+
+                "median_mapQ": median_mapQ,
+                "median_baseQ": median_baseQ,
+
+                "GGC_upstream": GGC_upstream,
+                "CGG_downstream": CGG_downstream,
+                "GGT_upstream": GGT_upstream,
+                "TGG_downstream": TGG_downstream,
+
+                "GC_content": GC_content,
+
+                "ref_R1": ref_R1,
+                "ref_R2": ref_R2,
+                "alt_R1": alt_R1,
+                "alt_R2": alt_R2
+
+            }
+
+            results.append(row)
+
+    # --------------------------------------------------
+    # WRITE LOCAL OUTPUT
+    # --------------------------------------------------
+
+    os.makedirs(
+        outdir,
+        exist_ok=True
+    )
+
+    local_df = pd.DataFrame(
+        results,
+        columns=OUTPUT_COLUMNS
+    )
+
+    outfile = os.path.join(
+        outdir,
+        f"{output_file_prefix}.rank{rank}.txt"
+    )
+
+    # Always write headers, even when there are zero rows
+    local_df.to_csv(
+        outfile,
+        index=False
+    )
+
+    print(
+        f"[rank {rank}] wrote {outfile} "
+        f"({len(local_df)} rows)",
+        flush=True
+    )
+
+    # --------------------------------------------------
+    # CLOSE FILES
+    # --------------------------------------------------
+
+    for bam in bam_handles:
+        bam.close()
+
+    fasta.close()
+
+    # --------------------------------------------------
+    # SYNCHRONIZE MPI RANKS
+    # --------------------------------------------------
+
+    comm.Barrier()
+
+    # --------------------------------------------------
+    # MERGE OUTPUTS ON RANK 0
+    # --------------------------------------------------
+
+    if rank == 0:
+
+        merge_rank_outputs(
+            outdir=outdir,
+            output_prefix=output_file_prefix,
+            n_ranks=size,
+            delete_temp=True
+        )
+
+        print(
+            "All ranks completed.",
+            flush=True
+        )
+
+        print("\n", flush=True)
